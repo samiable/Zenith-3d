@@ -79,7 +79,8 @@ jobs:
         run: |
           chmod +x gradlew
           ./gradlew assembleDebug --no-daemon
-          cp app/build/outputs/apk/debug/app-debug.apk ../../Zenith3D-debug.apk
+          mkdir -p "$GITHUB_WORKSPACE/apk-out"
+          cp app/build/outputs/apk/debug/app-debug.apk "$GITHUB_WORKSPACE/apk-out/Zenith3D-debug.apk"
 
       # 5. Optional signed release APK (only if you added the keystore secrets)
       - name: Build signed release APK
@@ -97,7 +98,7 @@ jobs:
               -Pandroid.injected.signing.store.password="$KS_PASS" \
               -Pandroid.injected.signing.key.alias="$KEY_ALIAS" \
               -Pandroid.injected.signing.key.password="$KEY_PASS"
-            cp app/build/outputs/apk/release/app-release.apk ../../Zenith3D-release.apk
+            cp app/build/outputs/apk/release/app-release.apk "$GITHUB_WORKSPACE/apk-out/Zenith3D-release.apk"
           else
             echo "No keystore secrets set - skipping signed release build."
           fi
@@ -106,15 +107,11 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: zenith-3d-apk
-          path: |
-            ${{ env.APP_DIR }}/Zenith3D-debug.apk
-            ${{ env.APP_DIR }}/Zenith3D-release.apk
+          path: apk-out/*.apk
           if-no-files-found: error
 
       - name: Attach APKs to GitHub Release (tags like v1.0.0)
         if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
-          files: |
-            ${{ env.APP_DIR }}/Zenith3D-debug.apk
-            ${{ env.APP_DIR }}/Zenith3D-release.apk
+          files: apk-out/*.apk
