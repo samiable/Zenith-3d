@@ -1,0 +1,120 @@
+name: Build Zenith 3D APK
+
+on:
+  push:
+    branches: [main, master]
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      # 1. Unzip the project if it was uploaded as a .zip (otherwise uses plain source files)
+      - name: Unzip project
+        run: |
+          set -e
+          ZIP=$(ls -1 *.zip 2>/dev/null | head -n1 || true)
+          if [ -n "$ZIP" ]; then
+            echo "Unzipping $ZIP"
+            mkdir -p _src
+            unzip -q -o "$ZIP" -d _src
+            PKG=$(find _src -name package.json -not -path '*/node_modules/*' | head -n1)
+          else
+            PKG=$(find . -maxdepth 2 -name package.json -not -path './node_modules/*' | head -n1)
+          fi
+          [ -n "$PKG" ] || { echo "No package.json found"; exit 1; }
+          echo "APP_DIR=$(dirname "$PKG")" >> "$GITHUB_ENV"
+          echo "Project folder: $(dirname "$PKG")"
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+
+      # 2. Build the web app
+      - name: Install and build web app
+        working-directory: ${{ env.APP_DIR }}
+        run: |
+          npm install --no-audit --no-fund
+          npm run build
+
+      # 3. Create the Android project, add icons + "Open with Zenith" support
+      - name: Add Android platform
+        working-directory: ${{ env.APP_DIR }}
+        run: |
+          npx cap add android
+          RES=android/app/src/main/res
+          rm -rf "$RES"/mipmap-anydpi-v26
+          rm -f "$RES"/mipmap-*/ic_launcher_foreground.png
+          cp -r android-res/* "$RES"/
+          python3 - <<'PY'
+          p = 'android/app/src/main/AndroidManifest.xml'
+          s = open(p, encoding='utf-8').read()
+          mimes = ['model/*', 'model/gltf-binary', 'model/gltf+json', 'model/obj', 'model/stl',
+                   'application/octet-stream', 'application/sla', 'application/vnd.ms-pki.stl',
+                   'application/x-tgif', 'application/zip']
+          data = ''.join('<data android:mimeType="%s" />' % m for m in mimes)
+          flt = ('<intent-filter><action android:name="android.intent.action.VIEW" />'
+                 '<category android:name="android.intent.category.DEFAULT" />'
+                 '<data android:scheme="content" /><data android:scheme="file" />' + data + '</intent-filter>')
+          if 'mimeType="model/*"' not in s:
+              s = s.replace('</activity>', flt + '</activity>', 1)
+          open(p, 'w', encoding='utf-8').write(s)
+          PY
+          npx cap sync android
+
+      # 4. Build the debug APK (installs directly on any phone)
+      - name: Build debug APK
+        working-directory: ${{ env.APP_DIR }}/android
+        run: |
+          chmod +x gradlew
+          ./gradlew assembleDebug --no-daemon
+          cp app/build/outputs/apk/debug/app-debug.apk ../../Zenith3D-debug.apk
+
+      # 5. Optional signed release APK (only if you added the keystore secrets)
+      - name: Build signed release APK
+        working-directory: ${{ env.APP_DIR }}/android
+        env:
+          KS: ${{ secrets.KEYSTORE_BASE64 }}
+          KS_PASS: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASS: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          if [ -n "$KS" ]; then
+            echo "$KS" | base64 -d > "$PWD/release.keystore"
+            ./gradlew assembleRelease --no-daemon \
+              -Pandroid.injected.signing.store.file="$PWD/release.keystore" \
+              -Pandroid.injected.signing.store.password="$KS_PASS" \
+              -Pandroid.injected.signing.key.alias="$KEY_ALIAS" \
+              -Pandroid.injected.signing.key.password="$KEY_PASS"
+            cp app/build/outputs/apk/release/app-release.apk ../../Zenith3D-release.apk
+          else
+            echo "No keystore secrets set - skipping signed release build."
+          fi
+
+      - name: Upload APKs
+        uses: actions/upload-artifact@v4
+        with:
+          name: zenith-3d-apk
+          path: |
+            ${{ env.APP_DIR }}/Zenith3D-debug.apk
+            ${{ env.APP_DIR }}/Zenith3D-release.apk
+          if-no-files-found: error
+
+      - name: Attach APKs to GitHub Release (tags like v1.0.0)
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            ${{ env.APP_DIR }}/Zenith3D-debug.apk
+            ${{ env.APP_DIR }}/Zenith3D-release.apk
